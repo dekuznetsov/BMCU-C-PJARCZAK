@@ -1,0 +1,4 @@
+.mimocode/
+.pio/
+temp_*.txt
+temp_*.py
