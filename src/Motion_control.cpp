@@ -148,14 +148,16 @@ static const uint16_t      AS5600_SDA_PIN [4] = { GPIO_Pin_7, GPIO_Pin_5, GPIO_P
 static void MC_PULL_ONLINE_init_digital()
 {
     GPIO_InitTypeDef GPIO_InitStructure;
+
+    // PULL keys: PB12-15 (input with pull-up)
     RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOB, ENABLE);
     GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IPU;
     GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
     GPIO_InitStructure.GPIO_Pin = GPIO_Pin_12 | GPIO_Pin_13 | GPIO_Pin_14 | GPIO_Pin_15;
     GPIO_Init(GPIOB, &GPIO_InitStructure);
 
-    RCC_APB2PeriphClockCmd(RCC_APB2Periph_AFIO, ENABLE);
-    GPIO_PinRemapConfig(GPIO_Remap_PD01, ENABLE);
+    // ONLINE keys: PC13-15, PD0 (input with pull-up)
+    // GPIO_Remap_PD01 already called in main.cpp
     RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOC | RCC_APB2Periph_GPIOD, ENABLE);
     GPIO_InitStructure.GPIO_Pin = GPIO_Pin_13 | GPIO_Pin_14 | GPIO_Pin_15;
     GPIO_Init(GPIOC, &GPIO_InitStructure);
@@ -185,10 +187,7 @@ static constexpr float PULL_PWM_MIN  = 400.0f;  // "kop" przy pullback
 static float g_pull_remain_m[4]  = {0,0,0,0};
 static float g_pull_speed_set[4] = {-PULL_V_FAST,-PULL_V_FAST,-PULL_V_FAST,-PULL_V_FAST}; // mm/s (ujemne)
 
-float MC_PULL_V_OFFSET[4]      = {0.0f, 0.0f, 0.0f, 0.0f};
-float MC_PULL_V_MIN[4]         = {1.00f, 1.00f, 1.00f, 1.00f};
-float MC_PULL_V_MAX[4]         = {2.00f, 2.00f, 2.00f, 2.00f};
-int8_t MC_PULL_POLARITY[4]     = {1, 1, 1, 1};
+// 370X: ADC-related variables removed (not used with digital inputs)
 float MC_DM_KEY_NONE_THRESH[4] = {0.60f, 0.60f, 0.60f, 0.60f};
 
 uint8_t MC_PULL_pct[4]        = {50, 50, 50, 50};
@@ -292,11 +291,11 @@ static void MC_PULL_ONLINE_read_digital(uint32_t now_ticks)
     MC_PULL_stu_raw[1] = GPIO_ReadInputDataBit(GPIOB, GPIO_Pin_14) ? 1.0f : 0.0f;
     MC_PULL_stu_raw[0] = GPIO_ReadInputDataBit(GPIOB, GPIO_Pin_15) ? 1.0f : 0.0f;
 
-    // ONLINE keys: PC13-15, PD0 (active high when filament inserted)
-    MC_ONLINE_key_stu[3] = GPIO_ReadInputDataBit(GPIOC, GPIO_Pin_13) ? 1u : 0u;
-    MC_ONLINE_key_stu[2] = GPIO_ReadInputDataBit(GPIOC, GPIO_Pin_14) ? 1u : 0u;
-    MC_ONLINE_key_stu[1] = GPIO_ReadInputDataBit(GPIOC, GPIO_Pin_15) ? 1u : 0u;
-    MC_ONLINE_key_stu[0] = GPIO_ReadInputDataBit(GPIOD, GPIO_Pin_0)   ? 1u : 0u;
+    // ONLINE keys: PC13-15, PD0 (active low, internal pull-up)
+    MC_ONLINE_key_stu[3] = GPIO_ReadInputDataBit(GPIOC, GPIO_Pin_13) ? 0u : 1u;
+    MC_ONLINE_key_stu[2] = GPIO_ReadInputDataBit(GPIOC, GPIO_Pin_14) ? 0u : 1u;
+    MC_ONLINE_key_stu[1] = GPIO_ReadInputDataBit(GPIOC, GPIO_Pin_15) ? 0u : 1u;
+    MC_ONLINE_key_stu[0] = GPIO_ReadInputDataBit(GPIOD, GPIO_Pin_0)   ? 0u : 1u;
 
     // Convert digital state to percent
     for (uint8_t i = 0; i < kChCount; i++)
@@ -388,11 +387,7 @@ static void MC_PULL_ONLINE_read_digital(uint32_t now_ticks)
 #endif
 // ====================================================
 
-static constexpr uint32_t CAL_RESET_HOLD_MS     = 5000;
-static constexpr int      CAL_RESET_PCT_THRESH  = 15;
-static constexpr float    CAL_RESET_V_DELTA     = 0.10f;
-static constexpr float    CAL_RESET_NEAR_MIN    = 0.03f;
-
+// 370X: Calibration removed (digital keys, no ADC)
 static int      g_hold_ch = -1;
 static uint32_t g_hold_t0_ticks = 0;
 
@@ -400,46 +395,6 @@ static uint32_t g_hold_t0_ticks = 0;
 static uint64_t g_last_on_use_exit_ms[4] = {0,0,0,0};
 
 extern void RGB_update();
-
-static inline bool all_no_filament()
-{
-    return ((MC_ONLINE_key_stu[0] | MC_ONLINE_key_stu[1] | MC_ONLINE_key_stu[2] | MC_ONLINE_key_stu[3]) == 0);
-}
-
-static void blink_all_blue_3s()
-{
-    const uint32_t tpm = time_hw_ticks_per_ms();
-    const uint32_t t0  = time_ticks32();
-    const uint32_t dt  = 3000u * tpm;
-
-    while ((uint32_t)(time_ticks32() - t0) < dt)
-    {
-        const uint32_t now_t = time_ticks32();
-        const uint32_t elapsed_ms = (uint32_t)((now_t - t0) / tpm);
-
-        const bool on = (((elapsed_ms / 150u) & 1u) == 0u);
-        for (uint8_t ch = 0; ch < kChCount; ch++)
-            MC_PULL_ONLINE_RGB_set(ch, 0, 0, on ? 0x10 : 0);
-
-        RGB_update();
-        delay(20);
-    }
-
-    for (uint8_t ch = 0; ch < kChCount; ch++)
-        MC_PULL_ONLINE_RGB_set(ch, 0, 0, 0);
-    RGB_update();
-}
-
-static void calibration_reset_and_reboot()
-{
-    for (uint8_t i = 0; i < kChCount; i++) Motion_control_set_PWM(i, 0);
-
-    blink_all_blue_3s();
-
-    Flash_NVM_full_clear();
-
-    NVIC_SystemReset();
-}
 
 void MC_PULL_detect_channels_inserted()
 {
@@ -2651,52 +2606,10 @@ void Motion_control_run(int error)
         }
     }
 
-    if ((error <= 0) && all_no_filament())
-    {
-        int pressed = -1;
-
-        for (uint8_t ch = 0; ch < kChCount; ch++)
-        {
-            if (!filament_channel_inserted[ch]) continue;
-
-            const int   pct = (int)MC_PULL_pct[ch];
-            const float v   = MC_PULL_stu_raw[ch];
-
-            const bool hard_blue =
-                (pct <= CAL_RESET_PCT_THRESH) ||
-                (v <= (1.65f - CAL_RESET_V_DELTA)) ||
-                (v <= (MC_PULL_V_MIN[ch] + CAL_RESET_NEAR_MIN));
-
-            if (hard_blue) { pressed = (int)ch; break; }
-        }
-
-        uint32_t tpm = time_hw_tpms;
-        if (!tpm) tpm = 1u;
-
-        if (pressed >= 0)
-        {
-            if (g_hold_ch != pressed)
-            {
-                g_hold_ch = pressed;
-                g_hold_t0_ticks = now_ticks;
-            }
-            else
-            {
-                if ((uint32_t)(now_ticks - g_hold_t0_ticks) >= (uint32_t)CAL_RESET_HOLD_MS * tpm)
-                    calibration_reset_and_reboot();
-            }
-        }
-        else
-        {
-            g_hold_ch = -1;
-            g_hold_t0_ticks = 0u;
-        }
-    }
-    else
-    {
-        g_hold_ch = -1;
-        g_hold_t0_ticks = 0u;
-    }
+    // 370X: Calibration disabled (digital keys, no ADC)
+    // Original calibration code removed - not compatible with digital inputs
+    g_hold_ch = -1;
+    g_hold_t0_ticks = 0u;
 
     AS5600_distance_updata(now_ticks);
 

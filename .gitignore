@@ -2,3 +2,6 @@
 .pio/
 temp_*.txt
 temp_*.py
+MEMORY.md
+firmware.bin
+firmware.md
