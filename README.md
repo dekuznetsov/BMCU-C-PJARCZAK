@@ -1,5 +1,12 @@
 # BMCU Firmware – Calibration and Compatibility Notes
 
+> [!NOTE]
+> **Fork focused on BMCU 370X hardware.**
+> This is a fork of the original project by [jarczakpawel/BMCU-C-PJARCZAK](https://github.com/jarczakpawel/BMCU-C-PJARCZAK),
+> adapted to run on **BMCU 370X** boards (the older variant).
+> All credit for the base firmware goes to the original author.
+> If you have a **BMCU 370C** module, use the upstream repository instead.
+
 This BMCU firmware has been tested and verified with the latest Bambu Lab A1 firmware.
 
 > [!WARNING]
@@ -234,9 +241,10 @@ I am not responsible for any damage, failed prints, hardware issues, or data los
 Please verify the basics first:
 
 - Make sure you flashed the correct firmware variant and followed the flashing tutorial correctly.
-- Make sure you really have **BMCU 370C with Hall sensors**.
+- Make sure you really have a **BMCU 370X** board (this fork targets 370X hardware).
     - The only reliable verification is to open the module and inspect the PCB.
-    - Some sellers mix modules and try to get rid of older **370x** boards - sometimes 1-2 modules in the set can be 370x.
+    - If you actually have a **370C with Hall sensors**, use the original upstream firmware instead: https://github.com/jarczakpawel/BMCU-C-PJARCZAK
+    - Some sellers mix modules, so a set can contain both 370C and 370x boards - verify each module.
 - If you have printer-side issues:
     - confirm you are on the latest printer firmware
     - do a factory reset (this often fixes weird AMS-related behavior)
@@ -254,6 +262,15 @@ This firmware has undergone solid testing, and no issues are expected.
 ---
 
 # Changelog
+
+## Fork – BMCU 370X support (this fork)
+
+This fork adapts the upstream firmware to **BMCU 370X** boards:
+- Ported the firmware to **BMCU 370X (old version)** hardware.
+- Fixed **ONLINE signal polarity inversion** on 370X.
+- Removed stale ADC externs and cleaned up dead calibration code.
+
+The upstream changelog below (targeting 370C) still applies to the shared firmware base.
 
 ## V10.5
 
