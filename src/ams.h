@@ -1,6 +1,6 @@
 #pragma once
 #include <stdint.h>
-#define ams_max_number 4
+#define ams_max_number 1
 
 enum class _filament_motion : uint8_t
 {

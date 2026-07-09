@@ -1,4 +1,3 @@
-#include "MC_PULL_calibration.h"
 #include "ws2812.h"
 
 #include "Flash_saves.h"
@@ -7,7 +6,6 @@
 #include "ams.h"
 #include "ahub_bus.h"
 #include "bambu_bus_ams.h"
-#include "ADC_DMA.h"
 #include "Debug_log.h"
 #include <string.h>
 
@@ -190,10 +188,6 @@ int main(void)
     ams_init();
     Flash_saves_init();
 
-    ADC_DMA_init();
-    ADC_DMA_wait_full();
-
-    MC_PULL_calibration_boot();
     ams_datas_read();
 
     {

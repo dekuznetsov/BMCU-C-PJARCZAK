@@ -1,6 +1,5 @@
 #include "Motion_control.h"
 #include "ams.h"
-#include "ADC_DMA.h"
 #include "Flash_saves.h"
 #include "_bus_hardware.h"
 #include "many_soft_AS5600.h"
@@ -138,12 +137,35 @@ static constexpr float    kAS5600_PI = 3.14159265358979323846f;
 // stała do przeliczenia AS5600 - liczona raz
 static constexpr float kAS5600_MM_PER_CNT = -(kAS5600_PI * 7.5f) / 4096.0f;
 
-// ===== AS5600 =====
+// ===== AS5600 (370X pin mapping) =====
 AS5600_soft_IIC_many MC_AS5600;
-static GPIO_TypeDef* const AS5600_SCL_PORT[4] = { GPIOB, GPIOB, GPIOB, GPIOB };
-static const uint16_t      AS5600_SCL_PIN [4] = { GPIO_Pin_15, GPIO_Pin_14, GPIO_Pin_13, GPIO_Pin_12 };
-static GPIO_TypeDef* const AS5600_SDA_PORT[4] = { GPIOD, GPIOC, GPIOC, GPIOC };
-static const uint16_t      AS5600_SDA_PIN [4] = { GPIO_Pin_0, GPIO_Pin_15, GPIO_Pin_14, GPIO_Pin_13 };
+static GPIO_TypeDef* const AS5600_SCL_PORT[4] = { GPIOA, GPIOA, GPIOA, GPIOA };
+static const uint16_t      AS5600_SCL_PIN [4] = { GPIO_Pin_6, GPIO_Pin_4, GPIO_Pin_2, GPIO_Pin_0 };
+static GPIO_TypeDef* const AS5600_SDA_PORT[4] = { GPIOA, GPIOA, GPIOA, GPIOA };
+static const uint16_t      AS5600_SDA_PIN [4] = { GPIO_Pin_7, GPIO_Pin_5, GPIO_Pin_3, GPIO_Pin_1 };
+
+// ===== 370X digital key pins (PULL: PB12-15, ONLINE: PC13-15/PD0) =====
+static void MC_PULL_ONLINE_init_digital()
+{
+    GPIO_InitTypeDef GPIO_InitStructure;
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOB, ENABLE);
+    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IPU;
+    GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
+    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_12 | GPIO_Pin_13 | GPIO_Pin_14 | GPIO_Pin_15;
+    GPIO_Init(GPIOB, &GPIO_InitStructure);
+
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_AFIO, ENABLE);
+    GPIO_PinRemapConfig(GPIO_Remap_PD01, ENABLE);
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOC | RCC_APB2Periph_GPIOD, ENABLE);
+    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_13 | GPIO_Pin_14 | GPIO_Pin_15;
+    GPIO_Init(GPIOC, &GPIO_InitStructure);
+    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_0;
+    GPIO_Init(GPIOD, &GPIO_InitStructure);
+
+    // All channels considered inserted for 370X
+    for (uint8_t i = 0; i < kChCount; i++)
+        filament_channel_inserted[i] = true;
+}
 
 float speed_as5600[4] = {0, 0, 0, 0};
 // ===== AS5600 health gate (anti-runaway) =====
@@ -261,6 +283,62 @@ static constexpr float MC_PULL_PIDP_PCT = 25.0f;
 static constexpr int MC_PULL_DEADBAND_PCT_LOW  = 30;
 static constexpr int MC_PULL_DEADBAND_PCT_HIGH = 70;
 
+// ===== 370X digital key read (after variable declarations) =====
+static void MC_PULL_ONLINE_read_digital(uint32_t now_ticks)
+{
+    // PULL keys: PB12-15 (active low, internal pull-up)
+    MC_PULL_stu_raw[3] = GPIO_ReadInputDataBit(GPIOB, GPIO_Pin_12) ? 1.0f : 0.0f;
+    MC_PULL_stu_raw[2] = GPIO_ReadInputDataBit(GPIOB, GPIO_Pin_13) ? 1.0f : 0.0f;
+    MC_PULL_stu_raw[1] = GPIO_ReadInputDataBit(GPIOB, GPIO_Pin_14) ? 1.0f : 0.0f;
+    MC_PULL_stu_raw[0] = GPIO_ReadInputDataBit(GPIOB, GPIO_Pin_15) ? 1.0f : 0.0f;
+
+    // ONLINE keys: PC13-15, PD0 (active high when filament inserted)
+    MC_ONLINE_key_stu[3] = GPIO_ReadInputDataBit(GPIOC, GPIO_Pin_13) ? 1u : 0u;
+    MC_ONLINE_key_stu[2] = GPIO_ReadInputDataBit(GPIOC, GPIO_Pin_14) ? 1u : 0u;
+    MC_ONLINE_key_stu[1] = GPIO_ReadInputDataBit(GPIOC, GPIO_Pin_15) ? 1u : 0u;
+    MC_ONLINE_key_stu[0] = GPIO_ReadInputDataBit(GPIOD, GPIO_Pin_0)   ? 1u : 0u;
+
+    // Convert digital state to percent
+    for (uint8_t i = 0; i < kChCount; i++)
+    {
+        if (!filament_channel_inserted[i])
+        {
+            MC_ONLINE_key_stu[i] = 0;
+            MC_PULL_pct_f[i] = 50.0f;
+            MC_PULL_pct[i]   = 50;
+            MC_PULL_stu[i]   = 0;
+            continue;
+        }
+
+        const float pct_f = MC_PULL_stu_raw[i] * 100.0f;
+        MC_PULL_pct_f[i] = pct_f;
+
+        int pct = (int)(pct_f + 0.5f);
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+        MC_PULL_pct[i] = (uint8_t)pct;
+
+        if      (pct > MC_PULL_DEADBAND_PCT_HIGH) MC_PULL_stu[i] = 1;
+        else if (pct < MC_PULL_DEADBAND_PCT_LOW)  MC_PULL_stu[i] = -1;
+        else                                      MC_PULL_stu[i] = 0;
+    }
+
+    // pressure for host
+    auto &A = ams[motion_control_ams_num];
+    const uint8_t num = A.now_filament_num;
+
+    if ((num != 0xFF) && (num < kChCount) && filament_channel_inserted[num])
+    {
+        const uint8_t pct = MC_PULL_pct[num];
+        const uint32_t hi = (pct > 50u) ? (uint32_t)(pct - 50u) : 0u;
+        A.pressure = (int)((hi * 65535u) / 50u);
+    }
+    else
+    {
+        A.pressure = 0xFFFF;
+    }
+}
+
 // ================ LOAD CONTROL ======================
 #if BMCU_SOFT_LOAD
     // Stage1
@@ -363,225 +441,21 @@ static void calibration_reset_and_reboot()
     NVIC_SystemReset();
 }
 
-static float pull_v_to_percent_f(uint8_t ch, float v)
-{
-    constexpr float c = 1.65f;
-
-    float vmin = MC_PULL_V_MIN[ch];
-    float vmax = MC_PULL_V_MAX[ch];
-
-    if (vmin > 1.60f) vmin = 1.60f;
-    if (vmax < 1.70f) vmax = 1.70f;
-    if (vmax <= (vmin + 0.10f)) { vmin = 1.55f; vmax = 1.75f; }
-
-    float pos01;
-    if (v <= c)
-    {
-        float den = c - vmin;
-        if (den < 0.05f) den = 0.05f;
-        pos01 = 0.5f * (v - vmin) / den;
-    }
-    else
-    {
-        float den = vmax - c;
-        if (den < 0.05f) den = 0.05f;
-        pos01 = 0.5f + 0.5f * (v - c) / den;
-    }
-
-    return clampf(pos01, 0.0f, 1.0f) * 100.0f;
-}
-
-static inline float pull_v_apply_polarity(uint8_t ch, float v)
-{
-    if (MC_PULL_POLARITY[ch] < 0) return 3.30f - v;
-    return v;
-}
-
 void MC_PULL_detect_channels_inserted()
 {
-    if (!ADC_DMA_is_inited())
-    {
-        for (uint8_t ch = 0; ch < kChCount; ch++) filament_channel_inserted[ch] = false;
-        return;
-    }
-
-    ADC_DMA_gpio_analog();
-    ADC_DMA_filter_reset();
-    (void)ADC_DMA_wait_full();
-
-    constexpr uint8_t idx[kChCount] = {6,4,2,0};
-    constexpr int N = 16;
-    float s[kChCount] = {0,0,0,0};
-
-    for (int i = 0; i < N; i++)
-    {
-        const float *v = ADC_DMA_get_value();
-        for (uint8_t ch = 0; ch < kChCount; ch++) s[ch] += v[idx[ch]];
-        delay(2);
-    }
-
-    constexpr float VMIN = 0.30f;
-    constexpr float VMAX = 3.00f;
-    constexpr float invN = 1.0f / (float)N;
-
+    // 370X: all channels considered inserted (digital detection handled in MC_PULL_ONLINE_init_digital)
     for (uint8_t ch = 0; ch < kChCount; ch++)
-    {
-        const float a = s[ch] * invN;
-        filament_channel_inserted[ch] = (a > VMIN) && (a < VMAX);
-    }
+        filament_channel_inserted[ch] = true;
 }
 
 static inline void MC_PULL_ONLINE_init()
 {
-    MC_PULL_detect_channels_inserted();
+    MC_PULL_ONLINE_init_digital();
 }
 
 static inline void MC_PULL_ONLINE_read(uint32_t now_ticks)
 {
-    const float *data = ADC_DMA_get_value();
-
-    // mapowanie ADC -> kanały
-    MC_PULL_stu_raw[3] = pull_v_apply_polarity(3u, data[0] + MC_PULL_V_OFFSET[3]);
-    const float key3   = data[1];
-
-    MC_PULL_stu_raw[2] = pull_v_apply_polarity(2u, data[2] + MC_PULL_V_OFFSET[2]);
-    const float key2   = data[3];
-
-    MC_PULL_stu_raw[1] = pull_v_apply_polarity(1u, data[4] + MC_PULL_V_OFFSET[1]);
-    const float key1   = data[5];
-
-    MC_PULL_stu_raw[0] = pull_v_apply_polarity(0u, data[6] + MC_PULL_V_OFFSET[0]);
-    const float key0   = data[7];
-
-#if BMCU_DM_TWO_MICROSWITCH
-    const float keyv[4] = { key0, key1, key2, key3 };
-
-    // --- Buffer Gesture Load  ---
-    static uint32_t gst_t0_ticks[4]     = {0,0,0,0};
-    static uint8_t  gst_step[4]         = {0,0,0,0};      // 0=idle, 1=wait_low, 2=wait_return
-    static bool     gst_active[4]       = {false,false,false,false};
-    static uint32_t gst_act_t0_ticks[4] = {0,0,0,0};
-
-    uint32_t tpm = time_hw_tpms;
-    if (!tpm) tpm = 1u;
-
-    const uint32_t T100  = 100u  * tpm;
-    const uint32_t T2000 = 2000u * tpm;
-    const uint32_t T5500 = 5500u * tpm;
-
-    for (uint8_t i = 0; i < kChCount; i++)
-    {
-        if (!filament_channel_inserted[i])
-        {
-            gst_step[i] = 0;
-            gst_active[i] = false;
-            gst_t0_ticks[i] = 0;
-            gst_act_t0_ticks[i] = 0;
-            MC_ONLINE_key_stu[i] = 0u;
-            continue;
-        }
-
-        if (dm_fail_latch[i])
-        {
-            gst_step[i] = 0;
-            gst_active[i] = false;
-        }
-
-        if (!gst_active[i])
-        {
-            const float pct_f = pull_v_to_percent_f(i, MC_PULL_stu_raw[i]);
-
-            if (gst_step[i] == 0)
-            {
-                if (pct_f < 10.0f) { gst_step[i] = 1; gst_t0_ticks[i] = now_ticks; }
-            }
-            else if (gst_step[i] == 1)
-            {
-                if (pct_f > 15.0f) { gst_step[i] = 0; }
-                else if ((uint32_t)(now_ticks - gst_t0_ticks[i]) >= T100)
-                {
-                    gst_step[i] = 2;
-                }
-            }
-            else
-            {
-                if ((uint32_t)(now_ticks - gst_t0_ticks[i]) > T2000)
-                {
-                    gst_step[i] = 0;
-                }
-                else if (pct_f >= 45.0f && pct_f <= 55.0f)
-                {
-                    gst_active[i] = true;
-                    gst_act_t0_ticks[i] = now_ticks;
-                    gst_step[i] = 0;
-                }
-            }
-        }
-
-        if (gst_active[i])
-        {
-            if (keyv[i] > 1.7f) gst_active[i] = false;
-            else if ((uint32_t)(now_ticks - gst_act_t0_ticks[i]) > T5500) gst_active[i] = false;
-        }
-
-        const uint8_t phys = dm_key_to_state(i, keyv[i]);
-        uint8_t state = phys;
-
-        if (gst_active[i] && (phys == 0u)) state = 2u;
-
-        MC_ONLINE_key_stu[i] = state;
-    }
-    // --- End Buffer Gesture Load  ---
-#else
-    // online key: tylko jeśli kanał fizycznie wpięty
-    MC_ONLINE_key_stu[3] = (filament_channel_inserted[3] && (key3 > 1.7f)) ? 1u : 0u;
-    MC_ONLINE_key_stu[2] = (filament_channel_inserted[2] && (key2 > 1.7f)) ? 1u : 0u;
-    MC_ONLINE_key_stu[1] = (filament_channel_inserted[1] && (key1 > 1.7f)) ? 1u : 0u;
-    MC_ONLINE_key_stu[0] = (filament_channel_inserted[0] && (key0 > 1.7f)) ? 1u : 0u;
-#endif
-
-
-    for (uint8_t i = 0; i < kChCount; i++)
-    {
-        const bool ins = filament_channel_inserted[i];
-
-        // jeśli kanał nie jest wpięty -> neutral
-        if (!ins)
-        {
-            MC_ONLINE_key_stu[i] = 0;
-            MC_PULL_pct_f[i] = 50.0f;
-            MC_PULL_pct[i]   = 50;
-            MC_PULL_stu[i]   = 0;
-            continue;
-        }
-
-        const float pct_f = pull_v_to_percent_f(i, MC_PULL_stu_raw[i]);
-        MC_PULL_pct_f[i] = pct_f;
-
-        int pct = (int)(pct_f + 0.5f);
-        if (pct < 0) pct = 0;
-        if (pct > 100) pct = 100;
-        MC_PULL_pct[i] = (uint8_t)pct;
-
-        if      (pct > MC_PULL_DEADBAND_PCT_HIGH) MC_PULL_stu[i] = 1;
-        else if (pct < MC_PULL_DEADBAND_PCT_LOW)  MC_PULL_stu[i] = -1;
-        else                                      MC_PULL_stu[i] = 0;
-    }
-
-    // pressure do hosta (tylko dla aktywnego kanału)
-    auto &A = ams[motion_control_ams_num];
-    const uint8_t num = A.now_filament_num;
-
-    if ((num != 0xFF) && (num < kChCount) && filament_channel_inserted[num])
-    {
-        const uint8_t pct = MC_PULL_pct[num];
-            const uint32_t hi = (pct > 50u) ? (uint32_t)(pct - 50u) : 0u;
-            A.pressure = (int)((hi * 65535u) / 50u);
-    }
-    else
-    {
-        A.pressure = 0xFFFF;
-    }
+    MC_PULL_ONLINE_read_digital(now_ticks);
 }
 
 // ===== zapis kierunku silników + progow DM key =====
